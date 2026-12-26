@@ -1,0 +1,58 @@
+name: Build IndianMC Launcher (Windows exe + Mac app)
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: IndianMC-Launcher-Windows
+            path: dist/IndianMC-Launcher.exe
+          - os: macos-latest
+            artifact: IndianMC-Launcher-Mac-AppleSilicon
+            path: dist/IndianMC Launcher.app
+          - os: macos-13
+            artifact: IndianMC-Launcher-Mac-Intel
+            path: dist/IndianMC Launcher.app
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller + test
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -m unittest discover -s tests -v
+      - name: Make mac icon
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p icon.iconset
+          for s in 16 32 64 128 256 512; do sips -z $s $s icon.png --out icon.iconset/icon_${s}x${s}.png >/dev/null; done
+          iconutil -c icns icon.iconset -o icon.icns || true
+      - name: Build
+        run: pyinstaller --noconfirm IndianMC-Launcher.spec
+      - name: Zip Mac app
+        if: runner.os == 'macOS'
+        run: cd dist && zip -r ../IndianMC-Launcher-Mac.zip "IndianMC Launcher.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.path }}
+            IndianMC-Launcher-Mac.zip
+          if-no-files-found: warn
+      - name: Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/IndianMC-Launcher.exe
+            IndianMC-Launcher-Mac.zip
+          fail_on_unmatched_files: false
