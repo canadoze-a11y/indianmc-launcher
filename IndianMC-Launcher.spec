@@ -22,5 +22,5 @@ if sys.platform == 'darwin':
         bundle_identifier='xyz.indiapur.indianmc-launcher',
         info_plist={'CFBundleName': 'IndianMC Launcher',
                     'CFBundleDisplayName': 'IndianMC Launcher',
-                    'CFBundleShortVersionString': '1.0.2',
+                    'CFBundleShortVersionString': '1.0.3',
                     'NSHighResolutionCapable': True})

@@ -1,4 +1,4 @@
-# IndianMC Launcher v1.0.2 — READY version
+# IndianMC Launcher v1.0.3 — READY version
 
 **Players: sirf download karo, double-click karo, Sign In, KHELO.**
 Java nahi hai? Launcher khud Java download karega. Python nahi chahiye (.exe/.app me built-in).
@@ -7,7 +7,7 @@ Game files official Mojang servers se auto download hoti hain (one time).
 ## Get the ready app (Windows / Mac)
 GitHub Actions auto-builds both: repo → **Actions → Build IndianMC Launcher → Run workflow**
 → download artifact `IndianMC-Launcher-Windows` (.exe) or `IndianMC-Launcher-Mac-*` (.app zip).
-Tag `v1.0.2` push karne par Release me dono files attach ho jati hain.
+Tag `v1.0.3` push karne par Release me dono files attach ho jati hain.
 Unsigned hai: Windows SmartScreen → More info → Run anyway. Mac: right-click → Open (ya Privacy & Security → Open Anyway). Intel Mac = `Mac-Intel.zip`, M1/M2/M3/M4 = `Mac-AppleSilicon.zip`.
 
 **India ka apna legal Minecraft launcher** — Indian SMP focus, Hindi-friendly UI,
@@ -39,9 +39,13 @@ Built in — no Azure setup needed for users. The IndianMC Launcher Azure
 public-client Application (client) ID is embedded in `indianmc_core.py`
 (`DEFAULT_MS_CLIENT_ID = "666febe3-0a19-4f1e-8eda-940bc954ff1b"`; a public client ID is not a secret)
 and pre-filled in Settings, where it can be overridden if ever needed.
-Click **Microsoft se Sign In karo**, open the Microsoft device-login page,
-enter the code shown, and sign in with the Microsoft account that owns
-Minecraft: Java Edition.
+Click **Microsoft Sign In**. A dialog shows a code (auto-copied to clipboard)
+and the browser opens Microsoft's device-login page. **Paste/type the code
+first, then sign in** with the Microsoft account that owns Minecraft: Java
+Edition — signing into Microsoft without entering the code does nothing
+(Microsoft does not prefill it). The dialog shows live waiting status with a
+countdown, then your Minecraft username on success, or the exact error.
+Sign-in is saved locally (refresh token) so it survives token expiry.
 For wide public distribution, Minecraft API access approval may still be
 required by Mojang (third-party launcher approval via https://help.minecraft.net);
 until approved, Minecraft profile access may be limited by Mojang's gate.

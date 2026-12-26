@@ -4,7 +4,7 @@ Requires a genuine Microsoft account that owns Minecraft: Java Edition.
 There is deliberately NO offline / cracked / any-username mode.
 """
 from __future__ import annotations
-import hashlib, json, os, platform, re, shutil, ssl, subprocess, sys, tarfile, time, urllib.request, urllib.parse, zipfile
+import hashlib, json, os, platform, re, shutil, ssl, subprocess, sys, tarfile, time, urllib.error, urllib.request, urllib.parse, zipfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -55,9 +55,20 @@ def ssl_context() -> ssl.SSLContext:
             _SSL_CTX = ssl.create_default_context()
     return _SSL_CTX
 
+class HttpJsonError(RuntimeError):
+    """HTTP error with the server's JSON payload kept (never silent)."""
+    def __init__(self, status, payload, url=""):
+        self.status, self.payload = status, payload if isinstance(payload, dict) else {}
+        detail = (self.payload.get("error_description") or self.payload.get("error")
+                  or self.payload.get("Message") or self.payload.get("message") or "")
+        super().__init__(f"HTTP {status}" + (f": {detail}" if detail else "") + (f" ({url})" if url else ""))
+
+class AuthError(RuntimeError):
+    pass
+
 def http_json(url, data=None, headers=None, method=None):
     body = None
-    h = {"User-Agent": "IndianMCLauncher/1.0.2", "Accept": "application/json"}
+    h = {"User-Agent": "IndianMCLauncher/1.0.3", "Accept": "application/json"}
     if headers: h.update(headers)
     if data is not None:
         if isinstance(data, dict) and h.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
@@ -67,16 +78,24 @@ def http_json(url, data=None, headers=None, method=None):
         else:
             body = data
     req = urllib.request.Request(url, data=body, headers=h, method=method or ("POST" if body else "GET"))
-    with urllib.request.urlopen(req, timeout=60, context=ssl_context()) as r:
-        raw = r.read()
-        return json.loads(raw) if raw else {}
+    try:
+        with urllib.request.urlopen(req, timeout=60, context=ssl_context()) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        # Body may be empty / non-JSON — parsing must never mask the real error.
+        try:
+            payload = json.loads(e.read() or b"{}")
+        except Exception:
+            payload = {}
+        raise HttpJsonError(e.code, payload, url) from None
 
 def download(url, dest: Path, sha1: str | None = None, progress=None):
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and sha1 and hashlib.sha1(dest.read_bytes()).hexdigest() == sha1:
         return dest
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "IndianMCLauncher/1.0.2"}), timeout=120, context=ssl_context()) as r, open(tmp, "wb") as f:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "IndianMCLauncher/1.0.3"}), timeout=120, context=ssl_context()) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0); done = 0
         while chunk := r.read(1 << 16):
             f.write(chunk); done += len(chunk)
@@ -104,8 +123,10 @@ class Settings:
     ms_client_id: str = DEFAULT_MS_CLIENT_ID  # embedded IndianMC Azure public-client id; overridable in Settings
     account_name: str = ""
     account_uuid: str = ""
-    # access token kept only in local settings file; never logged/shared
+    # tokens kept only in local settings file (chmod 600); never logged/shared
     mc_access_token: str = ""
+    ms_refresh_token: str = ""   # lets sign-in survive Minecraft token expiry
+    mc_token_expires_at: float = 0.0
 
     @classmethod
     def load(cls, path: Path | None = None):
@@ -128,49 +149,134 @@ class Settings:
         self.profiles[min(self.active_profile, len(self.profiles)-1)] = asdict(prof)
 
 # ---------- Microsoft -> Xbox -> Minecraft auth (device code) ----------
+_XSTS_ERRORS = {
+    2148916233: "Is Microsoft account par Xbox profile nahi hai — pehle xbox.com par sign in karke Xbox profile banao, phir dobara try karo.",
+    2148916234: "Xbox terms accept nahi hue — xbox.com par sign in karke terms accept karo, phir dobara try karo.",
+    2148916235: "Xbox Live is country/region me available nahi hai.",
+    2148916236: "Xbox account ko adult verification chahiye — xbox.com par verify karo.",
+    2148916237: "Xbox account ko adult verification chahiye — xbox.com par verify karo.",
+    2148916238: "Ye child account hai — parent/guardian ko family me add karke permission deni hogi, ya adult account use karo.",
+}
+
 class MicrosoftAuth:
     """OAuth 2.0 device-code flow using the embedded IndianMC public-client
-    Azure app id by default. No password is ever typed into this launcher."""
+    Azure app id by default. No password is ever typed into this launcher.
+
+    IMPORTANT (v1.0.3 fix): Microsoft does NOT prefill the user code in the
+    browser (verification_uri_complete is unsupported). The user MUST type /
+    paste the user_code on the Microsoft page first, then sign in. Signing
+    into Microsoft alone does nothing — polling stays authorization_pending.
+    The UI therefore keeps the code visible + copied to clipboard and shows
+    live waiting status until success / error / cancel / expiry.
+    """
+    TOKEN_URL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+    SCOPE = "XboxLive.signin offline_access"
     def __init__(self, client_id: str = DEFAULT_MS_CLIENT_ID):
         if not client_id.strip():
             raise ValueError("Microsoft sign-in client ID is missing.")
         self.client_id = client_id.strip()
     def start_device_code(self) -> dict:
-        return http_json("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
-            data={"client_id": self.client_id, "scope": "XboxLive.signin offline_access"},
+        d = http_json("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
+            data={"client_id": self.client_id, "scope": self.SCOPE},
             headers={"Content-Type": "application/x-www-form-urlencoded"})
-    def poll_token(self, device_code: str, interval: int = 5, timeout: int = 900) -> dict:
-        end = time.time() + timeout
-        while time.time() < end:
-            time.sleep(interval)
+        if not d.get("device_code") or not d.get("user_code"):
+            raise AuthError("Microsoft ne sign-in code nahi diya — internet check karke dobara try karo.")
+        d.setdefault("verification_uri", "https://microsoft.com/devicelogin")
+        d.setdefault("interval", 5); d.setdefault("expires_in", 900)
+        return d
+    def poll_token(self, device_code: str, interval: int = 5, timeout: int = 900,
+                   on_wait=None, cancel_event=None, _sleep=time.sleep, _now=time.time) -> dict:
+        """Poll until the user enters the code + signs in in the browser.
+
+        on_wait(remaining_seconds, note) is called on every pending poll so
+        the UI can prove it is alive instead of looking dead. Transient
+        network errors are retried until expiry, never silently fatal.
+        """
+        interval = max(1, int(interval or 5)); end = _now() + max(1, int(timeout or 900))
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise AuthError("Sign-in cancel kar diya.")
+            remaining = end - _now()
+            if remaining <= 0:
+                raise AuthError("Sign-in code expire ho gaya (15 minute). Dobara Microsoft Sign In dabao aur naya code browser me daalo.")
+            _sleep(min(interval, remaining))
+            if cancel_event is not None and cancel_event.is_set():
+                raise AuthError("Sign-in cancel kar diya.")
             try:
-                return http_json("https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+                tok = http_json(self.TOKEN_URL,
                     data={"grant_type": "urn:ietf:params:oauth:grant-type:device_code",
                           "client_id": self.client_id, "device_code": device_code},
                     headers={"Content-Type": "application/x-www-form-urlencoded"})
-            except urllib.error.HTTPError as e:
-                err = json.loads(e.read() or b"{}").get("error", "")
-                if err == "authorization_pending": continue
-                if err == "slow_down": interval += 5; continue
-                raise RuntimeError(f"Microsoft sign-in failed: {err or e.code}")
-        raise TimeoutError("Device code expired — try signing in again.")
+            except HttpJsonError as e:
+                err = str(e.payload.get("error", ""))
+                if err == "authorization_pending":
+                    if on_wait: on_wait(max(0, int(end - _now())), "")
+                    continue
+                if err == "slow_down":
+                    interval += 5
+                    if on_wait: on_wait(max(0, int(end - _now())), "slow_down")
+                    continue
+                if err == "expired_token":
+                    raise AuthError("Sign-in code expire ho gaya. Dobara Microsoft Sign In dabao aur naya code browser me daalo.") from None
+                if err in ("access_denied", "authorization_declined"):
+                    raise AuthError("Microsoft sign-in decline/cancel ho gaya browser me. Dobara try karo aur code daal kar Allow/Continue dabao.") from None
+                desc = e.payload.get("error_description") or err or e.status
+                raise AuthError(f"Microsoft sign-in failed: {desc}") from None
+            except (urllib.error.URLError, OSError, TimeoutError) as e:
+                # Flaky Wi-Fi must not kill a sign-in the user is completing.
+                if on_wait: on_wait(max(0, int(end - _now())), f"network retry: {e}")
+                continue
+            if not tok.get("access_token"):
+                raise AuthError("Microsoft ne token nahi diya — dobara sign in try karo.")
+            return tok
+    def refresh(self, refresh_token: str) -> dict:
+        if not refresh_token:
+            raise AuthError("Saved sign-in nahi hai — Microsoft Sign In dabao.")
+        try:
+            tok = http_json(self.TOKEN_URL,
+                data={"grant_type": "refresh_token", "client_id": self.client_id,
+                      "refresh_token": refresh_token, "scope": self.SCOPE},
+                headers={"Content-Type": "application/x-www-form-urlencoded"})
+        except HttpJsonError as e:
+            raise AuthError("Saved sign-in expire ho gaya — dobara Microsoft Sign In karo.") from None
+        if not tok.get("access_token"):
+            raise AuthError("Saved sign-in expire ho gaya — dobara Microsoft Sign In karo.")
+        return tok
     def minecraft_profile(self, ms_access_token: str) -> dict:
-        xbl = http_json("https://user.auth.xboxlive.com/user/authenticate", data={
-            "Properties": {"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com",
-                           "RpsTicket": f"d={ms_access_token}"},
-            "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT"})
-        xsts = http_json("https://xsts.auth.xboxlive.com/xsts/authorize", data={
-            "Properties": {"SandboxId": "RETAIL", "UserTokens": [xbl["Token"]]},
-            "RelyingParty": "rp://api.minecraftservices.com/", "TokenType": "JWT"})
-        uhs = xsts["DisplayClaims"]["xui"][0]["uhs"]
-        mc = http_json("https://api.minecraftservices.com/authentication/login_with_xbox",
-                       data={"identityToken": f"XBL3.0 x={uhs};{xsts['Token']}"})
-        token = mc["access_token"]
-        prof = http_json("https://api.minecraftservices.com/minecraft/profile",
-                         headers={"Authorization": f"Bearer {token}"})
-        if "id" not in prof:
-            raise RuntimeError("This Microsoft account does not own Minecraft: Java Edition.")
-        return {"name": prof["name"], "uuid": prof["id"], "access_token": token}
+        try:
+            xbl = http_json("https://user.auth.xboxlive.com/user/authenticate", data={
+                "Properties": {"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com",
+                               "RpsTicket": f"d={ms_access_token}"},
+                "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT"})
+            xsts = http_json("https://xsts.auth.xboxlive.com/xsts/authorize", data={
+                "Properties": {"SandboxId": "RETAIL", "UserTokens": [xbl["Token"]]},
+                "RelyingParty": "rp://api.minecraftservices.com/", "TokenType": "JWT"})
+        except HttpJsonError as e:
+            xerr = e.payload.get("XErr")
+            if xerr in _XSTS_ERRORS:
+                raise AuthError(_XSTS_ERRORS[xerr]) from None
+            raise AuthError(f"Xbox sign-in failed: {e}") from None
+        except KeyError:
+            raise AuthError("Xbox sign-in response adhoora aaya — dobara try karo.") from None
+        try:
+            uhs = xsts["DisplayClaims"]["xui"][0]["uhs"]
+            mc = http_json("https://api.minecraftservices.com/authentication/login_with_xbox",
+                           data={"identityToken": f"XBL3.0 x={uhs};{xsts['Token']}"})
+            token = mc["access_token"]
+            prof = http_json("https://api.minecraftservices.com/minecraft/profile",
+                             headers={"Authorization": f"Bearer {token}"})
+        except HttpJsonError as e:
+            if e.status in (401, 403, 404):
+                raise AuthError("Is Microsoft account me Minecraft: Java Edition nahi mila. "
+                                "Wahi account use karo jisse Minecraft kharida hai, aur minecraft.net par Java profile bana hona chahiye.") from None
+            raise AuthError(f"Minecraft sign-in failed: {e}") from None
+        except KeyError:
+            raise AuthError("Minecraft sign-in response adhoora aaya — dobara try karo.") from None
+        if "id" not in prof or "name" not in prof:
+            raise AuthError("Is Microsoft account me Minecraft: Java Edition nahi mila. "
+                            "Wahi account use karo jisse Minecraft kharida hai.")
+        return {"name": prof["name"], "uuid": prof["id"], "access_token": token,
+                "expires_in": int(mc.get("expires_in", 86400))}
 
 # ---------- Versions / install ----------
 def fetch_manifest() -> dict:
@@ -300,7 +406,7 @@ def build_launch_command(installed: dict, profile: Profile, settings: Settings, 
     meta, root = installed["meta"], installed["root"]
     sep = ";" if sys.platform == "win32" else ":"
     cmd = [java_path or find_java(profile.java_path), f"-Xmx{profile.ram_mb}M", f"-Xms{min(1024, profile.ram_mb)}M",
-           "-Dminecraft.launcher.brand=IndianMCLauncher", "-Dminecraft.launcher.version=1.0.2",
+           "-Dminecraft.launcher.brand=IndianMCLauncher", "-Dminecraft.launcher.version=1.0.3",
            f"-Djava.library.path={installed['natives']}"]
     if profile.jvm_args.strip(): cmd += profile.jvm_args.split()
     cmd += ["-cp", sep.join(installed["classpath"]), meta["mainClass"],

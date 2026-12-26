@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""IndianMC Launcher v1.0.2 — ready version. Legal Minecraft launcher (Tkinter).
+"""IndianMC Launcher v1.0.3 — ready version. Legal Minecraft launcher (Tkinter).
 TLauncher-style layout: sidebar, hero banner, big PLAY, progress bar.
 Java + game auto-download. Microsoft account owning Minecraft required."""
-import queue, threading, webbrowser, tkinter as tk
+import queue, threading, time, webbrowser, tkinter as tk
 from tkinter import ttk, messagebox
 import indianmc_core as core
 
 BG, SIDE, CARD, FG, MUTED = "#0b1220", "#0f1a2e", "#1e293b", "#f1f5f9", "#94a3b8"
 ORANGE, GREEN, SAFFRON = "#f97316", "#16a34a", "#ff9933"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 class App(tk.Tk):
     def __init__(self):
@@ -55,8 +55,10 @@ class App(tk.Tk):
             self.nav[key] = b
         self.account = tk.Label(side, bg=SIDE, fg=MUTED, wraplength=180, justify="left")
         self.account.pack(side="bottom", padx=18, pady=(0, 6), anchor="w")
-        ttk.Button(side, text="Microsoft Sign In", style="Accent.TButton",
-                   command=self.sign_in).pack(side="bottom", fill="x", padx=16, pady=(0, 18))
+        self.signin_btn = ttk.Button(side, text="Microsoft Sign In", style="Accent.TButton",
+                                     command=self.sign_in)
+        self.signin_btn.pack(side="bottom", fill="x", padx=16, pady=(0, 18))
+        self._signin_cancel = None; self._signin_dlg = None
 
         main = tk.Frame(self, bg=BG); main.pack(side="left", fill="both", expand=True)
         self.pages = {}
@@ -82,22 +84,33 @@ class App(tk.Tk):
     def busy(self, on=True): self._q.put(("busy", on))
     def ui(self, fn): self._q.put(("call", fn))
     def _poll_q(self):
+        # One bad UI callback must NEVER kill the queue (v1.0.2 bug: an
+        # exception here stopped rescheduling, so sign-in looked dead).
         try:
             while True:
                 kind, payload = self._q.get_nowait()
-                if kind == "status": self.status.config(text=payload)
-                elif kind == "busy":
-                    self.progress.start(12) if payload else self.progress.stop()
-                elif kind == "versions":
-                    ids, cur, latest = payload
-                    self.version.config(values=ids); self.version.set(cur if cur in ids else latest)
-                elif kind == "call": payload()
+                try:
+                    if kind == "status": self.status.config(text=payload)
+                    elif kind == "busy":
+                        self.progress.start(12) if payload else self.progress.stop()
+                    elif kind == "versions":
+                        ids, cur, latest = payload
+                        self.version.config(values=ids); self.version.set(cur if cur in ids else latest)
+                    elif kind == "call": payload()
+                except Exception as e:
+                    try: self.status.config(text=f"UI error: {e}")
+                    except Exception: pass
         except queue.Empty: pass
-        self.after(100, self._poll_q)
+        finally:
+            self.after(100, self._poll_q)
     def refresh_account(self):
         s = self.settings
-        self.account.config(text=f"● {s.account_name}" if s.account_name
-                            else "○ Sign in nahi hai\nMicrosoft account chahiye")
+        if s.account_name:
+            self.account.config(text=f"● Signed in: {s.account_name}", fg="#4ade80")
+            self.signin_btn.config(text=f"✓ {s.account_name} — Dobara Sign In")
+        else:
+            self.account.config(text="○ Sign in nahi hai\nMicrosoft account chahiye", fg=MUTED)
+            self.signin_btn.config(text="Microsoft Sign In")
 
     # ---------- pages ----------
     def play_page(self, f):
@@ -212,40 +225,163 @@ class App(tk.Tk):
                 self.log("Versions load nahi hue — internet check karo, phir app restart karo.")
         threading.Thread(target=work, daemon=True).start()
 
+    # ---------- Microsoft sign-in (device code) ----------
+    def _signin_dialog(self, code, uri):
+        """Persistent non-modal dialog. Microsoft does NOT prefill the code,
+        so the code stays visible here, is copied to the clipboard, and the
+        waiting status updates live — sign-in can never look 'dead'."""
+        self._close_signin_dialog()
+        dlg = tk.Toplevel(self); dlg.title("Microsoft Sign In — IndianMC")
+        dlg.configure(bg=BG); dlg.geometry("520x430"); dlg.resizable(False, False)
+        dlg.transient(self); dlg.lift(); dlg.focus_force()
+        tk.Label(dlg, text="Browser me ye code daalo, phir sign in karo",
+                 bg=BG, fg=FG, font=("TkDefaultFont", 15, "bold"), wraplength=470).pack(pady=(20, 4))
+        tk.Label(dlg, text="Sirf Microsoft me sign in karne se kuch nahi hoga —\n"
+                           "pehle ye code daalna zaroori hai. Code copy ho gaya hai, paste kar do.",
+                 bg=BG, fg=MUTED, justify="center").pack(pady=4)
+        code_var = tk.StringVar(value=code)
+        entry = tk.Entry(dlg, textvariable=code_var, state="readonly", justify="center",
+                         font=("TkDefaultFont", 30, "bold"), bg=CARD, fg="#fbbf24",
+                         readonlybackground=CARD, width=14)
+        entry.pack(pady=14, ipady=10)
+        row = tk.Frame(dlg, bg=BG); row.pack(pady=4)
+        ttk.Button(row, text="📋 Code Copy Karo",
+                   command=lambda c=code: self._copy_code(c)).pack(side="left", padx=5, ipadx=12)
+        ttk.Button(row, text="🌐 Browser Kholo", style="Accent.TButton",
+                   command=lambda u=uri: webbrowser.open(u)).pack(side="left", padx=5, ipadx=12)
+        status = tk.Label(dlg, text="⏳ Waiting for Microsoft… code daal kar sign in karo",
+                          bg=BG, fg="#fbbf24", wraplength=470, justify="center",
+                          font=("TkDefaultFont", 12, "bold"))
+        status.pack(pady=(16, 4), padx=20)
+        cancel = ttk.Button(dlg, text="Cancel Sign-In", command=self._cancel_signin)
+        cancel.pack(pady=10, ipadx=20)
+        dlg.protocol("WM_DELETE_WINDOW", self._cancel_signin)
+        self._signin_dlg = {"win": dlg, "status": status, "cancel": cancel}
+        self._copy_code(code)
+        webbrowser.open(uri)
+    def _copy_code(self, code):
+        try:
+            self.clipboard_clear(); self.clipboard_append(code); self.update_idletasks()
+            self.log(f"Code {code} copy ho gaya — browser me paste karo, phir sign in karo")
+        except Exception:
+            self.log(f"Code {code} — browser me ye code daalo, phir sign in karo")
+    def _signin_status(self, text, color="#fbbf24"):
+        self.log(text)
+        dlg = self._signin_dlg
+        if dlg:
+            try: dlg["status"].config(text=text, fg=color)
+            except Exception: pass
+    def _close_signin_dialog(self):
+        dlg, self._signin_dlg = self._signin_dlg, None
+        if dlg:
+            try: dlg["win"].destroy()
+            except Exception: pass
+    def _cancel_signin(self):
+        if self._signin_cancel is not None:
+            self._signin_cancel.set()
+            self._signin_status("Sign-in cancel ho raha hai…", MUTED)
+        else:
+            self._close_signin_dialog()
+    def _finish_signin(self, ok, text):
+        self._signin_cancel = None
+        self.signin_btn.config(state="normal"); self.busy(False); self.refresh_account()
+        self.lift(); self.focus_force()
+        try: self.attributes("-topmost", True); self.after(1200, lambda: self.attributes("-topmost", False))
+        except Exception: pass
+        if ok:
+            self._signin_status(text, "#4ade80")
+            dlg = self._signin_dlg
+            if dlg:
+                dlg["cancel"].config(text="✓ Band Karo — KHELO Dabao",
+                                     command=self._close_signin_dialog)
+                dlg["win"].protocol("WM_DELETE_WINDOW", self._close_signin_dialog)
+                dlg["win"].lift(); dlg["win"].focus_force()
+        else:
+            self._signin_status(text, "#f87171")
+            dlg = self._signin_dlg
+            if dlg:
+                dlg["cancel"].config(text="Band Karo", command=self._close_signin_dialog)
+                dlg["win"].protocol("WM_DELETE_WINDOW", self._close_signin_dialog)
+                dlg["win"].lift(); dlg["win"].focus_force()
+            else:
+                messagebox.showerror("Sign-in failed", text)
+
     def sign_in(self):
+        if self._signin_cancel is not None:
+            self.log("Sign-in pehle se chal raha hai — browser me code daalo")
+            if self._signin_dlg: self._signin_dlg["win"].lift()
+            return
         self.save_settings(); self.busy(True)
+        self.signin_btn.config(state="disabled", text="⏳ Sign-in chal raha hai…")
+        cancel = threading.Event(); self._signin_cancel = cancel
+        client_id = self.settings.ms_client_id
+        self.log("Microsoft sign-in code ban raha hai…")
+        def on_wait(remaining, note):
+            mm, ss = divmod(max(0, remaining), 60)
+            msg = f"⏳ Waiting for Microsoft… browser me code daal kar sign in karo ({mm}:{ss:02d} bacha)"
+            if note and not note.startswith("network"):
+                msg += f" [{note}]"
+            elif note:
+                msg = f"⏳ Network retry ho raha hai… sign-in chal raha hai ({mm}:{ss:02d} bacha)"
+            self.ui(lambda m=msg: self._signin_status(m))
         def work():
             try:
-                auth = core.MicrosoftAuth(self.settings.ms_client_id)
+                auth = core.MicrosoftAuth(client_id)
                 d = auth.start_device_code()
-                self.log(f"Code {d.get('user_code')} — browser me Microsoft login karo")
-                self.ui(lambda: messagebox.showinfo("Microsoft sign-in",
-                    f"Browser khul raha hai.\n\nCode daalo:  {d.get('user_code')}\n\n"
-                    "Apne Microsoft account se login karo jisme Minecraft hai."))
-                webbrowser.open(d.get("verification_uri", "https://microsoft.com/devicelogin"))
-                tok = auth.poll_token(d["device_code"], int(d.get("interval", 5)))
+                code, uri = d["user_code"], d["verification_uri"]
+                self.ui(lambda c=code, u=uri: self._signin_dialog(c, u))
+                tok = auth.poll_token(d["device_code"], int(d.get("interval", 5)),
+                                      int(d.get("expires_in", 900)),
+                                      on_wait=on_wait, cancel_event=cancel)
+                self.ui(lambda: self._signin_status("✓ Microsoft sign-in ho gaya — Minecraft account check ho raha hai…", "#4ade80"))
                 prof = auth.minecraft_profile(tok["access_token"])
-                self.settings.account_name, self.settings.account_uuid = prof["name"], prof["uuid"]
-                self.settings.mc_access_token = prof["access_token"]; self.settings.save()
-                self.ui(self.refresh_account); self.log(f"Signed in: {prof['name']} ✓ Ab KHELO dabao")
+                self.settings.account_name = prof["name"]
+                self.settings.account_uuid = prof["uuid"]
+                self.settings.mc_access_token = prof["access_token"]
+                if tok.get("refresh_token"):
+                    self.settings.ms_refresh_token = tok["refresh_token"]
+                self.settings.mc_token_expires_at = time.time() + max(300, prof.get("expires_in", 86400) - 120)
+                self.settings.save()
+                msg = f"✓ Signed in: {prof['name']} — ab KHELO dabao 🎮"
+                self.ui(lambda m=msg: self._finish_signin(True, m))
             except Exception as e:
-                self.ui(lambda: messagebox.showerror("Sign-in failed", str(e))); self.log(str(e))
-            finally: self.busy(False)
+                err = str(e)  # capture NOW: `e` is deleted when except block ends
+                self.ui(lambda m=err: self._finish_signin(False, f"✗ Sign-in failed: {m}"))
         threading.Thread(target=work, daemon=True).start()
+
+    def _ensure_fresh_token(self):
+        """Refresh the Minecraft token from the saved Microsoft refresh
+        token when expired, so sign-in persists across days."""
+        s = self.settings
+        if s.mc_access_token and s.mc_token_expires_at > time.time() + 60:
+            return
+        if not s.ms_refresh_token:
+            if s.mc_access_token: return  # legacy token, unknown expiry — try it
+            raise core.AuthError("Pehle Microsoft Sign In karo.")
+        auth = core.MicrosoftAuth(s.ms_client_id)
+        tok = auth.refresh(s.ms_refresh_token)
+        prof = auth.minecraft_profile(tok["access_token"])
+        s.account_name, s.account_uuid = prof["name"], prof["uuid"]
+        s.mc_access_token = prof["access_token"]
+        if tok.get("refresh_token"): s.ms_refresh_token = tok["refresh_token"]
+        s.mc_token_expires_at = time.time() + max(300, prof.get("expires_in", 86400) - 120)
+        s.save(); self.ui(self.refresh_account)
 
     def play(self):
         self.save_settings()
-        if not self.settings.mc_access_token:
+        if not self.settings.mc_access_token and not self.settings.ms_refresh_token:
             messagebox.showwarning("IndianMC Launcher",
                 "Pehle Microsoft Sign In karo (left side button).\nMinecraft kharida hona chahiye — cracked mode nahi hai.")
             return
         prof = self.settings.profile(); self.busy(True)
         def work():
             try:
+                self._ensure_fresh_token()
                 core.launch(prof, self.settings, log=self.log)
                 self.log("Minecraft khul gaya — " + (prof.server or "menu") + " join ho raha hai 🎮")
             except Exception as e:
-                self.ui(lambda: messagebox.showerror("Launch failed", str(e))); self.log(str(e))
+                err = str(e)
+                self.ui(lambda m=err: messagebox.showerror("Launch failed", m)); self.log(err)
             finally: self.busy(False)
         threading.Thread(target=work, daemon=True).start()
 
