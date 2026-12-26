@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""IndianMC Launcher v1.0 — ready version. Legal Minecraft launcher (Tkinter).
+"""IndianMC Launcher v1.0.2 — ready version. Legal Minecraft launcher (Tkinter).
 TLauncher-style layout: sidebar, hero banner, big PLAY, progress bar.
 Java + game auto-download. Microsoft account owning Minecraft required."""
 import queue, threading, webbrowser, tkinter as tk
@@ -8,7 +8,7 @@ import indianmc_core as core
 
 BG, SIDE, CARD, FG, MUTED = "#0b1220", "#0f1a2e", "#1e293b", "#f1f5f9", "#94a3b8"
 ORANGE, GREEN, SAFFRON = "#f97316", "#16a34a", "#ff9933"
-VERSION = "1.0.0"
+VERSION = "1.0.2"
 
 class App(tk.Tk):
     def __init__(self):
@@ -24,6 +24,15 @@ class App(tk.Tk):
         style.configure("Accent.TButton", background=ORANGE, foreground="white",
                         font=("TkDefaultFont", 12, "bold"), padding=11)
         style.configure("Horizontal.TProgressbar", background=ORANGE, troughcolor=CARD, borderwidth=0)
+        style.configure("TCheckbutton", background=BG, foreground=FG)
+        style.map("TCheckbutton", background=[("active", BG)], foreground=[("active", FG)])
+        style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=FG)
+
+        bottom = tk.Frame(self, bg=SIDE); bottom.pack(side="bottom", fill="x")
+        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=240)
+        self.progress.pack(side="right", padx=14, pady=10)
+        self.status = tk.Label(bottom, bg=SIDE, fg=MUTED, anchor="w", padx=14)
+        self.status.pack(side="left", fill="x", expand=True, pady=10)
 
         side = tk.Frame(self, bg=SIDE, width=210); side.pack(side="left", fill="y"); side.pack_propagate(False)
         tk.Label(side, text="🇮🇳 IndianMC", bg=SIDE, fg=FG, font=("TkDefaultFont", 20, "bold")).pack(pady=(22, 0))
@@ -34,11 +43,16 @@ class App(tk.Tk):
         self.nav = {}
         for key, label in [("play", "▶  Khelo / Play"), ("profiles", "👤  Profiles"),
                            ("settings", "⚙  Settings"), ("news", "📰  News / Vote")]:
-            b = tk.Button(side, text=label, bg=SIDE, fg=FG, anchor="w", relief="flat",
-                          font=("TkDefaultFont", 13), padx=22, pady=11, cursor="hand2",
-                          activebackground=CARD, activeforeground=FG,
-                          command=lambda k=key: self.show(k))
-            b.pack(fill="x"); self.nav[key] = b
+            # tk.Label, not tk.Button: macOS Tk native buttons ignore bg/fg
+            # and render as white boxes with invisible white text.
+            b = tk.Label(side, text=label, bg=SIDE, fg=FG, anchor="w",
+                         font=("TkDefaultFont", 13), padx=22, pady=11, cursor="hand2")
+            b.pack(fill="x")
+            b.bind("<Button-1>", lambda _e, k=key: self.show(k))
+            b.bind("<Enter>", lambda _e, k=key: self.nav[k].config(bg=CARD))
+            b.bind("<Leave>", lambda _e, k=key: self.nav[k].config(
+                bg=CARD if getattr(self, "_current", "play") == k else SIDE))
+            self.nav[key] = b
         self.account = tk.Label(side, bg=SIDE, fg=MUTED, wraplength=180, justify="left")
         self.account.pack(side="bottom", padx=18, pady=(0, 6), anchor="w")
         ttk.Button(side, text="Microsoft Sign In", style="Accent.TButton",
@@ -47,23 +61,23 @@ class App(tk.Tk):
         main = tk.Frame(self, bg=BG); main.pack(side="left", fill="both", expand=True)
         self.pages = {}
         for key in ("play", "profiles", "settings", "news"):
-            f = tk.Frame(main, bg=BG); f.place(relx=0, rely=0, relwidth=1, relheight=1)
-            self.pages[key] = f
+            self.pages[key] = tk.Frame(main, bg=BG)
         self.play_page(self.pages["play"]); self.profiles_page(self.pages["profiles"])
         self.settings_page(self.pages["settings"]); self.news_page(self.pages["news"])
 
-        bottom = tk.Frame(self, bg=SIDE); bottom.pack(side="bottom", fill="x")
-        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=240)
-        self.progress.pack(side="right", padx=14, pady=10)
-        self.status = tk.Label(bottom, bg=SIDE, fg=MUTED, anchor="w", padx=14)
-        self.status.pack(side="left", fill="x", expand=True, pady=10)
         self.show("play"); self.refresh_account(); self.load_versions_async()
         self.log("Ready — Sign in karo, phir KHELO dabao. Java + game auto download hoga.")
 
     # ---------- plumbing ----------
     def show(self, key):
-        self.pages[key].tkraise()
-        for k, b in self.nav.items(): b.config(bg=CARD if k == key else SIDE)
+        self._current = key
+        for k, f in self.pages.items():
+            if k == key:
+                f.pack(fill="both", expand=True)
+            else:
+                f.pack_forget()
+        for k, b in self.nav.items():
+            b.config(bg=CARD if k == key else SIDE, fg=FG)
     def log(self, msg): self._q.put(("status", str(msg)))
     def busy(self, on=True): self._q.put(("busy", on))
     def ui(self, fn): self._q.put(("call", fn))
@@ -99,10 +113,11 @@ class App(tk.Tk):
                          fill="white", font=("TkDefaultFont", 13))
         row = tk.Frame(f, bg=BG); row.pack(pady=(26, 6))
         tk.Label(row, text="Version:", bg=BG, fg=FG, font=("TkDefaultFont", 12)).pack(side="left")
-        self.version = ttk.Combobox(row, width=24, state="readonly"); self.version.pack(side="left", padx=10)
+        self.version = ttk.Combobox(row, width=24, state="readonly", values=["latest-release"])
+        self.version.set("latest-release"); self.version.pack(side="left", padx=10)
         self.snapshots = tk.BooleanVar(value=False)
-        tk.Checkbutton(row, text="Snapshots", variable=self.snapshots, bg=BG, fg=FG,
-                       selectcolor=CARD, command=self.load_versions_async).pack(side="left")
+        ttk.Checkbutton(row, text="Snapshots", variable=self.snapshots,
+                        command=self.load_versions_async).pack(side="left")
         ttk.Button(f, text="▶   KHELO — JOIN INDIAPUR", style="Play.TButton",
                    command=self.play).pack(pady=16, ipadx=70)
         tk.Label(f, text="Pehli baar game + Java download hoga (one time). Phir seedha game khulega.\n"
@@ -194,7 +209,7 @@ class App(tk.Tk):
                 self._q.put(("versions", (ids, cur, m["latest"]["release"])))
                 self.log(f"{len(ids)} versions ready ✓")
             except Exception as e:
-                self.log(f"Versions load nahi hue (internet check karo): {e}")
+                self.log("Versions load nahi hue — internet check karo, phir app restart karo.")
         threading.Thread(target=work, daemon=True).start()
 
     def sign_in(self):

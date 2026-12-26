@@ -1,7 +1,7 @@
 VSVersionInfo(ffi=FixedFileInfo(filevers=(1,0,0,0), prodvers=(1,0,0,0)),
  kids=[StringFileInfo([StringTable('040904B0', [StringStruct('CompanyName','IndianMC'),
   StringStruct('FileDescription','IndianMC Launcher - Indian Minecraft SMP launcher'),
-  StringStruct('FileVersion','1.0.0'), StringStruct('InternalName','IndianMC-Launcher'),
+  StringStruct('FileVersion','1.0.2'), StringStruct('InternalName','IndianMC-Launcher'),
   StringStruct('LegalCopyright','IndianMC'), StringStruct('OriginalFilename','IndianMC-Launcher.exe'),
-  StringStruct('ProductName','IndianMC Launcher'), StringStruct('ProductVersion','1.0.0')])]),
+  StringStruct('ProductName','IndianMC Launcher'), StringStruct('ProductVersion','1.0.2')])]),
  VarFileInfo([VarStruct('Translation',[1033,1200])])])

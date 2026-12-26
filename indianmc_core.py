@@ -4,7 +4,7 @@ Requires a genuine Microsoft account that owns Minecraft: Java Edition.
 There is deliberately NO offline / cracked / any-username mode.
 """
 from __future__ import annotations
-import hashlib, json, os, platform, re, shutil, subprocess, sys, tarfile, time, urllib.request, urllib.parse, zipfile
+import hashlib, json, os, platform, re, shutil, ssl, subprocess, sys, tarfile, time, urllib.request, urllib.parse, zipfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -31,9 +31,33 @@ def app_dir() -> Path:
         base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     d = base / "IndianMCLauncher"; d.mkdir(parents=True, exist_ok=True); return d
 
+_SSL_CTX = None
+def ssl_context() -> ssl.SSLContext:
+    """Verified TLS context using certifi's CA bundle.
+
+    PyInstaller builds on macOS ship without a usable system CA store for
+    the bundled Python, so plain urlopen() fails with
+    CERTIFICATE_VERIFY_FAILED. certifi (bundled via the .spec) fixes that
+    on Mac/Windows/Linux alike. Verification stays ON — never unverified.
+    """
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        cafile = None
+        try:
+            import certifi
+            cafile = certifi.where()
+        except Exception:
+            cafile = None
+        if cafile and os.path.exists(cafile):
+            os.environ.setdefault("SSL_CERT_FILE", cafile)
+            _SSL_CTX = ssl.create_default_context(cafile=cafile)
+        else:
+            _SSL_CTX = ssl.create_default_context()
+    return _SSL_CTX
+
 def http_json(url, data=None, headers=None, method=None):
     body = None
-    h = {"User-Agent": "IndianMCLauncher/0.1", "Accept": "application/json"}
+    h = {"User-Agent": "IndianMCLauncher/1.0.2", "Accept": "application/json"}
     if headers: h.update(headers)
     if data is not None:
         if isinstance(data, dict) and h.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
@@ -43,7 +67,7 @@ def http_json(url, data=None, headers=None, method=None):
         else:
             body = data
     req = urllib.request.Request(url, data=body, headers=h, method=method or ("POST" if body else "GET"))
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=60, context=ssl_context()) as r:
         raw = r.read()
         return json.loads(raw) if raw else {}
 
@@ -52,7 +76,7 @@ def download(url, dest: Path, sha1: str | None = None, progress=None):
     if dest.exists() and sha1 and hashlib.sha1(dest.read_bytes()).hexdigest() == sha1:
         return dest
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "IndianMCLauncher/0.1"}), timeout=120) as r, open(tmp, "wb") as f:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "IndianMCLauncher/1.0.2"}), timeout=120, context=ssl_context()) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0); done = 0
         while chunk := r.read(1 << 16):
             f.write(chunk); done += len(chunk)
@@ -276,7 +300,7 @@ def build_launch_command(installed: dict, profile: Profile, settings: Settings, 
     meta, root = installed["meta"], installed["root"]
     sep = ";" if sys.platform == "win32" else ":"
     cmd = [java_path or find_java(profile.java_path), f"-Xmx{profile.ram_mb}M", f"-Xms{min(1024, profile.ram_mb)}M",
-           "-Dminecraft.launcher.brand=IndianMCLauncher", "-Dminecraft.launcher.version=1.0.0",
+           "-Dminecraft.launcher.brand=IndianMCLauncher", "-Dminecraft.launcher.version=1.0.2",
            f"-Djava.library.path={installed['natives']}"]
     if profile.jvm_args.strip(): cmd += profile.jvm_args.split()
     cmd += ["-cp", sep.join(installed["classpath"]), meta["mainClass"],

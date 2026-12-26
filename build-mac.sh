@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 command -v python3 >/dev/null || { echo "Install Python from https://www.python.org/downloads/macos/"; exit 1; }
 python3 -c "import tkinter" || { echo "Tkinter missing - use python.org Python, not Homebrew-only"; exit 1; }
-python3 -m pip install --upgrade pyinstaller pillow
+python3 -m pip install --upgrade pyinstaller pillow certifi
 # .icns from icon.png
 if command -v iconutil >/dev/null && [ -f icon.png ]; then
   rm -rf icon.iconset && mkdir icon.iconset

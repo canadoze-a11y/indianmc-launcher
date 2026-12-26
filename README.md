@@ -1,4 +1,4 @@
-# IndianMC Launcher v1.0 — READY version
+# IndianMC Launcher v1.0.2 — READY version
 
 **Players: sirf download karo, double-click karo, Sign In, KHELO.**
 Java nahi hai? Launcher khud Java download karega. Python nahi chahiye (.exe/.app me built-in).
@@ -7,8 +7,8 @@ Game files official Mojang servers se auto download hoti hain (one time).
 ## Get the ready app (Windows / Mac)
 GitHub Actions auto-builds both: repo → **Actions → Build IndianMC Launcher → Run workflow**
 → download artifact `IndianMC-Launcher-Windows` (.exe) or `IndianMC-Launcher-Mac-*` (.app zip).
-Tag `v1.0.0` push karne par Release me dono files attach ho jati hain.
-Unsigned hai: Windows SmartScreen → More info → Run anyway. Mac: right-click → Open.
+Tag `v1.0.2` push karne par Release me dono files attach ho jati hain.
+Unsigned hai: Windows SmartScreen → More info → Run anyway. Mac: right-click → Open (ya Privacy & Security → Open Anyway). Intel Mac = `Mac-Intel.zip`, M1/M2/M3/M4 = `Mac-AppleSilicon.zip`.
 
 **India ka apna legal Minecraft launcher** — Indian SMP focus, Hindi-friendly UI,
 low-RAM default (2GB, for typical Indian PCs/laptops), one-click Indiapur.
