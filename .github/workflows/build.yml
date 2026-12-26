@@ -17,9 +17,6 @@ jobs:
           - os: macos-latest
             artifact: IndianMC-Launcher-Mac-AppleSilicon
             path: dist/IndianMC Launcher.app
-          - os: macos-13
-            artifact: IndianMC-Launcher-Mac-Intel
-            path: dist/IndianMC Launcher.app
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
