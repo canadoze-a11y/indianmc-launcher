@@ -39,4 +39,17 @@ class T(unittest.TestCase):
         if j and core.java_major_of(j) >= 21:
             self.assertEqual(core.ensure_java(21, j), j)
 
+    def test_ssl_context_verified_and_used(self):
+        # Regression: frozen Mac app failed CERTIFICATE_VERIFY_FAILED.
+        import ssl
+        from unittest.mock import patch, MagicMock
+        ctx = core.ssl_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+        resp = MagicMock(); resp.read.return_value = b'{"ok": true}'
+        resp.__enter__ = lambda s_: resp; resp.__exit__ = lambda *a: False
+        with patch.object(core.urllib.request, "urlopen", return_value=resp) as u:
+            self.assertEqual(core.http_json("https://example.com"), {"ok": True})
+            self.assertIs(u.call_args.kwargs.get("context"), ctx)
+
 if __name__ == "__main__": unittest.main()
